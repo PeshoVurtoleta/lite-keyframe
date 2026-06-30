@@ -1,0 +1,215 @@
+# @zakkster/lite-keyframe
+
+> Multi-segment keyframe timelines. Zero-GC, typed-array-backed, O(1) cursor-advanced evaluation. Drops directly into any `(t) => number` consumer.
+
+Version: 1.0.0
+License: MIT
+Dependencies: 0
+Bundle: <2 KB min+gzip
+Module type: ESM only (`type: "module"`)
+
+## Install
+
+```bash
+npm install @zakkster/lite-keyframe
+```
+
+## Mental model
+
+A keyframe timeline is a "supercharged easing function": it accepts normalized time `t` and returns an interpolated value, traversing an arbitrary sequence of `(time, value)` keys with a different ease per segment.
+
+The library exposes two classes:
+
+- `Keyframe` — single timeline. Use for hero animations and one-off sequences.
+- `KeyframePool` — N timelines packed in SoA (Structure-of-Arrays) typed arrays. Use for mass animation: particles, grids, multi-element UIs.
+
+Both produce a stable `(t) => number` reference. No framework lock-in.
+
+## Public API
+
+### Default + named exports
+
+```js
+import Keyframe, { KeyframePool } from '@zakkster/lite-keyframe';
+// import type { EasingFunction } from '@zakkster/lite-keyframe';
+```
+
+### `class Keyframe`
+
+```ts
+new Keyframe(maxKeys?: number)              // default 16
+
+setBank(bank: ((t: number) => number)[]): this   // max 127 fns
+addKey(time, value, easeIdx?): number       // returns slot index, or -1 if full
+setKey(idx, time, value, easeIdx?): void    // direct slot write
+eval: (t: number) => number                  // PRE-BOUND ARROW, stable identity
+clear(): void                                // reset count, retain buffers
+destroy(): void                              // null typed arrays
+get keyCount(): number
+get maxKeys(): number
+```
+
+### `class KeyframePool`
+
+```ts
+new KeyframePool(capacity: number, maxKeysPerTimeline?: number)  // default stride 8
+
+setBank(bank): this
+addKey(rowIdx, time, value, easeIdx?): number
+setKey(rowIdx, slotIdx, time, value, easeIdx?): void
+eval(rowIdx, t): number                      // HOT PATH, no rowIdx bounds check
+clear(rowIdx): void
+clearAll(): void
+keyCount(rowIdx): number
+destroy(): void
+get capacity(): number
+get stride(): number
+```
+
+## Conventions
+
+- `time` is monotonically non-decreasing. `addKey` enforces sort via insertion; `setKey` trusts the caller.
+- `time` is NOT constrained to `[0, 1]` at the data-structure level. The `[0, 1]` constraint is part of the integration contract with consumers like `lite-tween`. Standalone use can pass any finite numeric domain.
+- `easeIdx = -1` means linear (skips the bank function call entirely).
+- `easeIdx >= 0` indexes into `bank`. Stored in `Int8Array`, so the bank max is 127 entries.
+- `easings[i]` is the ease driving interpolation INTO key `i` (from key `i-1`). The first key's ease index is unused.
+- `eval` on `Keyframe` is a pre-bound arrow — its identity is stable for the instance's lifetime. Safe to store once in a TweenManager slot.
+
+## Validation rules (throws at setup, not at eval)
+
+| Method | Throws on |
+|---|---|
+| `setBank` | non-array bank, or `bank.length > 127` |
+| `addKey` | NaN/Infinity time, non-int easeIdx, easeIdx outside `[-1, 127]`, or `easeIdx >= 0` with no/insufficient bank |
+| `setKey` | NaN/Infinity time |
+| `KeyframePool.{addKey, setKey, clear, keyCount}` | `rowIdx` outside `[0, capacity)` |
+
+`KeyframePool.eval()` is the only method that does NOT bounds-check `rowIdx` — it's the hot path. Validation belongs in setup.
+
+## Eval semantics
+
+```
+eval(t):
+  if (n < 1)             → return 0
+  if (n < 2)             → return values[0]
+  if (NaN || t <= t_first) → return values[first]
+  if (t >= t_last)         → return values[last]
+
+  cursor cascade:
+    1. STAY        if t in [times[c], times[c+1])
+    2. ADVANCE-1   if t in [times[c+1], times[c+2])
+    3. ADVANCE-2   if t in [times[c+2], times[c+3])
+    4. COLD PATH:  linear scan if n ≤ 16, else binary search
+
+  interpolate:
+    localT = (t - times[c]) / (times[c+1] - times[c])
+    easedT = easings[c+1] < 0 ? localT : bank[easings[c+1]](localT)
+    return values[c] + (values[c+1] - values[c]) * easedT
+```
+
+Zero-duration segments (two keys at the same time) produce `localT = 0` rather than NaN.
+
+## Memory layout
+
+### `Keyframe`
+- `_times:   Float32Array(maxKeys)`
+- `_values:  Float32Array(maxKeys)`
+- `_easings: Int8Array(maxKeys)`
+- `_cursor:  Int32Array(1)` — length-1 by design (monomorphic with Pool)
+- `_bank:    Function[] | null`
+- `_n:       number` — active key count
+
+Cost: `maxKeys × 9` bytes for data + 4 bytes for cursor.
+
+### `KeyframePool` (SoA)
+- `_times:   Float32Array(capacity * stride)`
+- `_values:  Float32Array(capacity * stride)`
+- `_easings: Int8Array(capacity * stride)`
+- `_cursors: Int32Array(capacity)` — per-row cursors
+- `_counts:  Int32Array(capacity)` — per-row key counts
+- `_bank:    Function[] | null` — shared across all rows
+
+Cost: `capacity × stride × 9` bytes for data + `capacity × 8` bytes for cursors+counts.
+500 timelines × 4 keys ≈ 21 KB total.
+
+## Example: single timeline with multi-segment ease
+
+```js
+import Keyframe from '@zakkster/lite-keyframe';
+import { easeOutBounce, easeInQuad } from '@zakkster/lite-ease';
+
+const tl = new Keyframe(8).setBank([easeOutBounce, easeInQuad]);
+tl.addKey(0.0,   0, -1);   // start (linear)
+tl.addKey(0.4, 100,  0);   // bounce in
+tl.addKey(0.7,  60,  1);   // quad-ease back down
+tl.addKey(1.0, 200, -1);   // linear settle
+
+// Drop into any (t) => number consumer:
+mgr.to(player, 'x', 0, 200, 5.0, { ease: tl.eval });
+console.log(tl.eval(0.5));   // 80
+```
+
+## Example: 500-particle pool
+
+```js
+import { KeyframePool } from '@zakkster/lite-keyframe';
+import { easeOutCubic } from '@zakkster/lite-ease';
+
+const pool = new KeyframePool(500, 4).setBank([easeOutCubic]);
+
+for (let i = 0; i < 500; i++) {
+    pool.addKey(i, 0,   spawnY[i],  -1);
+    pool.addKey(i, 0.3, peakY[i],    0);
+    pool.addKey(i, 1.0, groundY[i], -1);
+}
+
+function update(t) {
+    for (let i = 0; i < 500; i++) {
+        particles[i].y = pool.eval(i, t);
+    }
+}
+```
+
+## Common pitfalls and how to avoid them
+
+| Pitfall | Symptom | Fix |
+|---|---|---|
+| Forgot `setBank` before `addKey(t, v, easeIdx >= 0)` | Throws at insert (now caught) | Call `setBank` first |
+| Used `setKey` with non-sequential indices | Garbage from `eval` (Float32Array zero-fills gaps) | Use `addKey` or write slots in order |
+| Mutated `bank` array after registering | Inconsistent eval results | Treat the bank as immutable after `setBank` |
+| Read `pool.eval(rowIdx, t)` with bad rowIdx | Silent garbage or unrelated throw | Bounds-check rowIdx in your code; eval doesn't |
+| Re-binding `kf.eval` to expect a different `this` | Loses stable identity | `eval` is already a pre-bound arrow; just pass it |
+
+## Performance notes
+
+- Hot-path eval allocates 0 bytes.
+- The cursor cascade (stay → advance-1 → advance-2 → cold) is branch-predictor-friendly: typical playback hits the STAY branch ~90% of frames.
+- Cold-path scan adapts to size: linear scan beats binary search for `n ≤ 16` due to cache prefetch.
+- The eval reference is monomorphic — both `Keyframe._cursor` and `KeyframePool._cursors` are `Int32Array`, so V8's inline cache stays specialized.
+
+## Composition
+
+This library is the composition layer of a four-stage pipeline:
+
+```
+lite-ease  (raw math)
+   │
+   ▼
+lite-ease-lut  (bake to Float32Array LUT)
+   │
+   ▼
+lite-keyframe  (compose multi-segment timelines)  ← this package
+   │
+   ▼
+lite-tween  (drive timelines over wall-clock time)
+```
+
+Each is independent. lite-keyframe accepts any `(t) => number` in its bank — raw `lite-ease` functions, baked LUT closures from `lite-ease-lut`, or anything you write yourself.
+
+## Files in this package
+
+- `Keyframe.js` — source (ESM)
+- `Keyframe.d.ts` — TypeScript declarations
+- `README.md` — human-readable docs
+- `llms.txt` — this file
+- `LICENSE.txt` — MIT

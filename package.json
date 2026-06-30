@@ -1,0 +1,63 @@
+{
+  "name": "@zakkster/lite-keyframe",
+  "version": "1.0.1",
+  "description": "Zero-GC, high-performance multi-segment keyframe timelines. Animate UI and particle systems with typed-array backed state and O(1) cursor-advanced evaluation.",
+  "type": "module",
+  "main": "./Keyframe.js",
+  "module": "./Keyframe.js",
+  "types": "./Keyframe.d.ts",
+  "exports": {
+    ".": {
+      "types": "./Keyframe.d.ts",
+      "node": "./Keyframe.js",
+      "import": "./Keyframe.js",
+      "default": "./Keyframe.js"
+    }
+  },
+  "files": [
+    "Keyframe.js",
+    "Keyframe.d.ts",
+    "README.md",
+    "llms.txt",
+    "LICENSE.txt"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "keywords": [
+    "keyframe",
+    "timeline",
+    "easing",
+    "zero-gc",
+    "animation",
+    "tween",
+    "particles",
+    "soa",
+    "data-oriented",
+    "performance",
+    "webgl",
+    "canvas"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.18"
+  },
+  "license": "MIT",
+  "author": "Zahary Shinikchiev <shinikchiev@yahoo.com>",
+  "homepage": "https://github.com/PeshoVurtoleta/lite-keyframe#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PeshoVurtoleta/lite-keyframe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PeshoVurtoleta/lite-keyframe/issues",
+    "email": "shinikchiev@yahoo.com"
+  },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/PeshoVurtoleta"
+  },
+  "sideEffects": false
+}
